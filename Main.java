@@ -1,43 +1,111 @@
+import javazoom.jl.decoder.JavaLayerException;
+import javazoom.jl.player.Player;
+
 import java.io.*;
-import java.net.URI;
+import java.net.HttpURLConnection;
 import java.net.URL;
 
 public class Main {
-    public static void main(String[] args) throws InterruptedException {
-        String address = "https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png";
-        String saveAs = "picture.png";
 
-        ImageLoader task = new ImageLoader(address, saveAs);
-        Thread thread = new Thread(task);
-        thread.start();
-        thread.join();
+    public static void main(String[] args) {
+        String[] picture;
+        String[] music;
+
+        // читаем файл со ссылками: в каждой строке "ссылка путь"
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream("src/links.txt"), "UTF-8"))) {
+            String first = reader.readLine();
+            String second = reader.readLine();
+            if (first == null || second == null) {
+                System.out.println("В файле links.txt должно быть 2 строки: сначала картинка, потом mp3");
+                return;
+            }
+            picture = first.trim().split("\\s+", 2);
+            music = second.trim().split("\\s+", 2);
+        } catch (IOException e) {
+            System.out.println("Не получилось открыть src/links.txt: " + e.getMessage());
+            return;
+        }
+
+        if (picture.length < 2 || music.length < 2) {
+            System.out.println("Неправильный формат. Нужно так: <ссылка> <путь>");
+            return;
+        }
+
+        Loader picLoader = new Loader(picture[0], picture[1], "Картинка");
+        Loader mp3Loader = new Loader(music[0], music[1], "Музыка");
+
+        // качаем оба файла одновременно
+        picLoader.start();
+        mp3Loader.start();
+        try {
+            picLoader.join();
+            mp3Loader.join();
+        } catch (InterruptedException e) {
+            System.out.println("Скачивание прервано");
+            return;
+        }
+
+        if (mp3Loader.done) {
+            play(music[1]);
+        } else {
+            System.out.println("Музыка не скачалась, включать нечего");
+        }
+    }
+
+    static void play(String path) {
+        System.out.println("Играет: " + path);
+        try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(path))) {
+            Player player = new Player(in);
+            player.play();
+            player.close();
+            System.out.println("Песня закончилась");
+        } catch (IOException e) {
+            System.out.println("Не удалось открыть файл: " + e.getMessage());
+        } catch (JavaLayerException e) {
+            System.out.println("Не удалось проиграть mp3: " + e.getMessage());
+        }
     }
 }
 
-class ImageLoader implements Runnable {
-    private final String address;
-    private final String saveAs;
+class Loader extends Thread {
+    String link;
+    String path;
+    String title;
+    boolean done = false;
 
-    ImageLoader(String address, String saveAs) {
-        this.address = address;
-        this.saveAs = saveAs;
+    Loader(String link, String path, String title) {
+        this.link = link;
+        this.path = path.trim();
+        this.title = title;
     }
 
     @Override
     public void run() {
-        System.out.println("Скачиваем картинку...");
+        System.out.println(title + ": скачивание началось");
+        long begin = System.currentTimeMillis();
         try {
-            URL url = URI.create(address).toURL();
-            try (BufferedInputStream input = new BufferedInputStream(url.openStream());
-                 BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(saveAs))) {
-                int b;
-                while ((b = input.read()) != -1) {
-                    output.write(b);
+            File file = new File(path);
+            if (file.getParentFile() != null) {
+                file.getParentFile().mkdirs();
+            }
+
+            HttpURLConnection con = (HttpURLConnection) new URL(link).openConnection();
+            con.setConnectTimeout(10000);
+            con.setReadTimeout(20000);
+            con.setRequestProperty("User-Agent", "Mozilla/5.0");
+
+            try (InputStream in = con.getInputStream();
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(file))) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
                 }
             }
-            System.out.println("Готово, картинка сохранена в " + saveAs);
+            done = true;
+            long time = System.currentTimeMillis() - begin;
+            System.out.println(title + ": готово за " + time + " мс, сохранено в " + path);
         } catch (IOException e) {
-            System.out.println("Ошибка: " + e.getMessage());
+            System.out.println(title + ": ошибка скачивания - " + e.getMessage());
         }
     }
-}
